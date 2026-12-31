@@ -14,6 +14,7 @@ export function midiToSampleUrl(midi: number): string {
 
 interface ActiveVoice {
   stop: (releaseTime?: number) => void
+  retune?: () => void // Apply the current A4 calibration to a sounding voice
   midi: number
 }
 
@@ -126,6 +127,7 @@ export class PianoSynthesizer {
 
   public setA4Hz(hz: number): void {
     this.a4Hz = hz
+    for (const voice of this.voices.values()) voice.retune?.()
   }
 
   public noteOn(midi: number, options?: { sustain?: boolean; velocity?: number }): void {
@@ -274,7 +276,12 @@ export class PianoSynthesizer {
       }
     }
 
-    const voice: ActiveVoice = { stop, midi }
+    const retune = () => {
+      source.playbackRate.setValueAtTime(this.a4Hz / 440, ctx.currentTime)
+      droneOsc?.frequency.setValueAtTime(midiToFrequency(midi, this.a4Hz), ctx.currentTime)
+    }
+
+    const voice: ActiveVoice = { stop, retune, midi }
     this.voices.set(midi, voice)
 
     source.onended = () => {
@@ -305,6 +312,7 @@ export class PianoSynthesizer {
     filter.type = 'lowpass'
 
     const oscillators: OscillatorNode[] = []
+    const ratios: number[] = []
     const harmonicGains: GainNode[] = []
 
     if (mode === 'sine') {
@@ -315,6 +323,7 @@ export class PianoSynthesizer {
       filter.frequency.setValueAtTime(16000, now)
       osc.connect(filter)
       oscillators.push(osc)
+      ratios.push(1)
 
       voiceGain.gain.setValueAtTime(0.0001, now)
       voiceGain.gain.linearRampToValueAtTime(0.38 * velocity, now + 0.015)
@@ -348,6 +357,7 @@ export class PianoSynthesizer {
         osc.connect(g)
         g.connect(filter)
         oscillators.push(osc)
+        ratios.push(p.ratio)
         harmonicGains.push(g)
       }
 
@@ -403,7 +413,12 @@ export class PianoSynthesizer {
       }
     }
 
-    const voice: ActiveVoice = { stop, midi }
+    const retune = () => {
+      const base = midiToFrequency(midi, this.a4Hz)
+      oscillators.forEach((osc, i) => osc.frequency.setValueAtTime(base * ratios[i]!, ctx.currentTime))
+    }
+
+    const voice: ActiveVoice = { stop, retune, midi }
     this.voices.set(midi, voice)
 
     if (!sustain) {
