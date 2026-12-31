@@ -33,6 +33,7 @@ export function useMicrophonePitch(a4Hz: Ref<number>) {
   let analyser: AnalyserNode | null = null
   let timeDomainBuffer: Float32Array<ArrayBuffer> | null = null
   let rafId: number | null = null
+  let pendingStart: Promise<boolean> | null = null
 
   let sessionBaseTime = 0
   let segmentStartPerf = 0
@@ -169,7 +170,15 @@ export function useMicrophonePitch(a4Hz: Ref<number>) {
     sampleVersion.value++
   }
 
-  async function start(): Promise<boolean> {
+  // Opening the mic takes a while (permission prompt): calls made meanwhile share one request
+  function start(): Promise<boolean> {
+    pendingStart ??= openMicrophone().finally(() => {
+      pendingStart = null
+    })
+    return pendingStart
+  }
+
+  async function openMicrophone(): Promise<boolean> {
     errorMessage.value = null
 
     if (isListening.value) return true
@@ -180,12 +189,8 @@ export function useMicrophonePitch(a4Hz: Ref<number>) {
     }
 
     try {
-      // If switching from demo preview to live mic, clear demo data first
-      if (isDemo.value) {
-        clear()
-      }
-
-      const stream = await navigator.mediaDevices.getUserMedia({
+      // Registered right away so cleanupAudio() releases it if a later step fails
+      mediaStream = await navigator.mediaDevices.getUserMedia({
         audio: {
           echoCancellation: false,
           noiseSuppression: false,
@@ -201,14 +206,18 @@ export function useMicrophonePitch(a4Hz: Ref<number>) {
         await audioCtx.resume()
       }
 
-      mediaStream = stream
-      sourceNode = audioCtx.createMediaStreamSource(stream)
+      sourceNode = audioCtx.createMediaStreamSource(mediaStream)
       analyser = audioCtx.createAnalyser()
       analyser.fftSize = 4096
       analyser.smoothingTimeConstant = 0
 
       sourceNode.connect(analyser)
       timeDomainBuffer = new Float32Array(new ArrayBuffer(analyser.fftSize * 4))
+
+      // Demo data may also have been loaded while the permission prompt was open
+      if (isDemo.value) {
+        clear()
+      }
 
       // If resuming after a pause, add a brief silence break so curves don't connect across pause
       if (samples.value.length > 0) {
